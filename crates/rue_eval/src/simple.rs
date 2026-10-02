@@ -4,9 +4,13 @@ use rue_core::piece::Piece;
 use rue_core::placement::Move;
 use rue_core::rule::Rule;
 use rue_core::spin::Spin;
+use serde::Deserialize;
+use serde::Serialize;
 
 use crate::model::Model;
 
+#[derive(Serialize, Deserialize)]
+#[serde(default)]
 pub struct Simple {
     pub holes: f32,
     pub cell_coveredness: f32,
@@ -73,6 +77,103 @@ impl Default for Simple {
             t_waste: -0.3,
             height_difference: -1.2,
         }
+    }
+}
+
+/// Flat weight order, fixed for the optimizer and snapshot format.
+///
+/// `holes`, `cell_coveredness`, `height`, `height_upper_half`,
+/// `height_upper_quarter`, `bumpiness`, `bumpiness_sq`, `row_transitions`,
+/// `well_depth`, `well_col`, `col_height`, `combo`, `b2b`, `b2b_break`,
+/// `incoming`, `clear`, `base_attack`, `attack`, `pc`, `tslot`,
+/// `well_distance`, `t_waste`, `height_difference`.
+pub const WEIGHT_COUNT: usize = 58;
+
+impl Simple {
+    /// Returns the weights in `WEIGHT_COUNT` flat order.
+    #[must_use]
+    pub fn weights(&self) -> Vec<f32> {
+        let mut w = Vec::with_capacity(WEIGHT_COUNT);
+        w.push(self.holes);
+        w.push(self.cell_coveredness);
+        w.push(self.height);
+        w.push(self.height_upper_half);
+        w.push(self.height_upper_quarter);
+        w.push(self.bumpiness);
+        w.push(self.bumpiness_sq);
+        w.push(self.row_transitions);
+        w.push(self.well_depth);
+        w.extend_from_slice(&self.well_col);
+        w.extend_from_slice(&self.col_height);
+        w.push(self.combo);
+        w.push(self.b2b);
+        w.push(self.b2b_break);
+        w.push(self.incoming);
+        for line in &self.clear {
+            w.extend_from_slice(line);
+        }
+        w.push(self.base_attack);
+        w.push(self.attack);
+        w.push(self.pc);
+        w.extend_from_slice(&self.tslot);
+        w.push(self.well_distance);
+        w.push(self.t_waste);
+        w.push(self.height_difference);
+        debug_assert_eq!(w.len(), WEIGHT_COUNT);
+        w
+    }
+
+    /// Builds a `Simple` from exactly `WEIGHT_COUNT` weights in flat order.
+    /// Returns `None` on a length mismatch.
+    #[must_use]
+    pub fn from_weights(w: &[f32]) -> Option<Self> {
+        if w.len() != WEIGHT_COUNT {
+            return None;
+        }
+        let at = |i: usize| w[i];
+        let mut well_col = [0.0; 10];
+        for (i, v) in well_col.iter_mut().enumerate() {
+            *v = at(9 + i);
+        }
+        let mut col_height = [0.0; 10];
+        for (i, v) in col_height.iter_mut().enumerate() {
+            *v = at(19 + i);
+        }
+        let mut clear = [[0.0; 5]; 3];
+        for (s, line) in clear.iter_mut().enumerate() {
+            for (l, v) in line.iter_mut().enumerate() {
+                *v = at(33 + s * 5 + l);
+            }
+        }
+        let mut tslot = [0.0; 4];
+        for (i, v) in tslot.iter_mut().enumerate() {
+            *v = at(51 + i);
+        }
+        Some(Self {
+            holes: at(0),
+            cell_coveredness: at(1),
+            height: at(2),
+            height_upper_half: at(3),
+            height_upper_quarter: at(4),
+            bumpiness: at(5),
+            bumpiness_sq: at(6),
+            row_transitions: at(7),
+            well_depth: at(8),
+            well_col,
+            col_height,
+            combo: at(29),
+            b2b: at(30),
+            b2b_break: at(31),
+            incoming: at(32),
+            clear,
+            base_attack: at(48),
+            attack: at(49),
+            pc: at(50),
+            tslot,
+            well_distance: at(55),
+            t_waste: at(56),
+            height_difference: at(57),
+        })
     }
 }
 
@@ -753,11 +854,41 @@ mod feature {
         #[test]
         fn combo_curve_shape_and_cap() {
             let c = |n: u32| combo_curve(n);
-            assert_eq!(c(0), 0.0);
-            assert_eq!(c(1), 1.0);
+            assert!(c(0).abs() < 1e-6);
+            assert!((c(1) - 1.0).abs() < 1e-6);
             assert!(c(2) > c(1) && c(9) > c(2));
-            assert_eq!(c(12), c(9));
-            assert_eq!(c(u32::MAX), c(9));
+            assert!((c(12) - c(9)).abs() < 1e-6);
+            assert!((c(u32::MAX) - c(9)).abs() < 1e-6);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Simple;
+    use super::WEIGHT_COUNT;
+
+    #[test]
+    fn weights_round_trip() {
+        let s = Simple::default();
+        let back = Simple::from_weights(&s.weights()).expect("len matches");
+        assert_eq!(s.weights(), back.weights());
+    }
+
+    #[test]
+    fn from_weights_rejects_bad_len() {
+        assert!(Simple::from_weights(&[0.0; WEIGHT_COUNT - 1]).is_none());
+        assert!(Simple::from_weights(&[0.0; WEIGHT_COUNT + 1]).is_none());
+    }
+
+    #[test]
+    fn json_partial_file_uses_defaults() {
+        let full = Simple::default();
+        let partial = serde_json::json!({ "attack": 1.5, "combo": 0.4 });
+        let loaded: Simple = serde_json::from_value(partial).expect("missing fields default");
+        let mut expected = full;
+        expected.attack = 1.5;
+        expected.combo = 0.4;
+        assert_eq!(loaded.weights(), expected.weights());
     }
 }

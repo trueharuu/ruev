@@ -5,6 +5,10 @@ edition = "2024"
 
 [dependencies]
 rue_core = { version = "0.1.0", path = "../rue_core" }
+serde = { version = "1", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1"
 
 [lints]
 workspace = true

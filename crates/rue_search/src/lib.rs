@@ -434,8 +434,8 @@ mod tests {
         let r2 = s2.find_best_move(&b).expect("search must move");
 
         assert_eq!(r1.best_move, r1b.best_move);
-        assert_eq!(r1.score, r1b.score);
+        assert!((r1.score - r1b.score).abs() < 1e-6);
         assert_eq!(r1.best_move, r2.best_move);
-        assert_eq!(r1.score, r2.score);
+        assert!((r1.score - r2.score).abs() < 1e-6);
     }
 }

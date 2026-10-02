@@ -1295,6 +1295,8 @@ name = "rue_eval"
 version = "0.1.0"
 dependencies = [
  "rue_core",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -1343,6 +1345,18 @@ dependencies = [
  "rue_eval",
  "rue_nav",
  "rue_search",
+]
+
+[[package]]
+name = "rue_tuner"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "rue_core",
+ "rue_eval",
+ "rue_search",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

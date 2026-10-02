@@ -5,7 +5,7 @@ members = [
     "crates/rue_core", "crates/rue_eval",
     "crates/rue_macro",
     "crates/rue_nav",
-    "crates/rue_perft", "crates/rue_search", "crates/rue_solo",
+    "crates/rue_perft", "crates/rue_search", "crates/rue_solo", "crates/rue_tuner",
     "crates/sandbox",
 ]
 
