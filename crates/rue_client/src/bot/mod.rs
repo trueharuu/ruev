@@ -10,6 +10,7 @@
 
 mod bind;
 mod burst;
+mod convert;
 pub mod state;
 mod tick;
 
@@ -18,6 +19,9 @@ use std::sync::Arc;
 
 use tokio::sync::Mutex;
 use tokio::sync::RwLock;
+
+use rue_eval::simple::Simple;
+use rue_search::SearchConfig;
 
 use triangle::Client;
 use triangle::ClientOptions;
@@ -66,6 +70,12 @@ pub struct Bot {
     /// The global configuration across all nodes.
     /// Includes search beam width and queue buffer size.
     pub global_config: crate::settings::Config,
+    /// The evaluation model used by the search.
+    /// Shared so the search can run on the blocking pool.
+    pub model: Arc<Simple>,
+    /// The search configuration used for every decision.
+    /// The time budget is set per tick.
+    pub search_base: SearchConfig,
 }
 
 /// An error that can occur when creating or running the bot.
@@ -160,6 +170,19 @@ impl Bot {
         registry.register(Box::new(registry::controls::burst_command));
         registry.register(Box::new(registry::controls::finesse_command));
 
+        let mut model = Simple::default();
+        if let Some(v) = global_config.search_combo {
+            model.combo = v;
+        }
+
+        let search_base = SearchConfig {
+            beam_width: global_config.search_beam_width,
+            depth: global_config.search_depth,
+            futility_delta: global_config.search_futility,
+            attack_weight: global_config.search_attack_weight,
+            ..SearchConfig::default()
+        };
+
         let bot = Arc::new(Bot {
             global_config,
             client,
@@ -181,6 +204,8 @@ impl Bot {
             }),
             events: EventEmitter::new(),
             registry,
+            model: Arc::new(model),
+            search_base,
         });
 
         bot.handle_room_update(room_update_data, true).await;

@@ -1,20 +1,33 @@
+use std::sync::Arc;
+use std::time::Duration;
+use std::time::Instant;
+
+use rue_eval::simple::Simple;
 use rue_nav::input::Input;
+use rue_search::BeamSearch;
+use rue_search::SearchConfig;
 use triangle::Engine;
 use triangle::types::game::Key;
 use triangle::types::game::tick;
 
+use crate::bot::convert;
 use crate::bot::state::Finesse;
 use crate::utils::BotMove;
 use crate::utils::{self};
 
 use super::Bot;
 
+/// The fraction of the remaining frames the search may use.
+///
+/// The rest covers path generation and the key timing pass.
+const BUDGET_SAFETY: f64 = 0.7;
+
 /// A strictly-increasing frame counter that can represent subframes as tenths
 /// of a frame.
 struct FrameCounter(f64);
 impl FrameCounter {
-    pub fn new(v: u64) -> Self {
-        Self(v as f64)
+    pub fn new(v: f64) -> Self {
+        Self((v * 10.0).round() / 10.0)
     }
 
     pub fn add(&mut self, delta: f64) {
@@ -54,6 +67,7 @@ impl Bot {
         raw: &[BotMove],
         engine: &Engine,
         opponent: Option<&Engine>,
+        frame_offset: f64,
     ) -> Vec<tick::Keypress> {
         struct InternalKeypress {
             key: Key,
@@ -61,7 +75,9 @@ impl Bot {
             duration: f64,
         }
 
-        let now = engine.frame;
+        // The engine frame is a snapshot. Any work done after it was taken
+        // delays every key, so the offset moves the start forward.
+        let now = engine.frame as f64 + frame_offset;
 
         let finesse = self.config.read().await.finesse;
         let frames: Vec<InternalKeypress> = match finesse {
@@ -85,12 +101,10 @@ impl Bot {
                 const MAX_PIECE_FRAMES: u64 = 45;
 
                 let mut frame = FrameCounter::new(now);
-                let time_to_next = (self
-                    .next_piece_frame(engine, None, opponent)
-                    .await
-                    .saturating_sub(now)
-                    .saturating_sub(1))
-                .min(MAX_PIECE_FRAMES);
+                let time_to_next = ((self.next_piece_frame(engine, None, opponent).await as f64
+                    - now)
+                    - 1.0)
+                    .clamp(0.0, MAX_PIECE_FRAMES as f64);
 
                 let arr = engine.handling.arr;
 
@@ -102,7 +116,7 @@ impl Bot {
                     .iter()
                     .filter(|m| matches!(m, BotMove::Path(Input::DasLeft | Input::DasRight)))
                     .count();
-                let time_per_press = ((time_to_next as f64
+                let time_per_press = ((time_to_next
                     - soft_drop_count as f64 * 0.1
                     - das_count as f64 * engine.handling.das)
                     / raw.len() as f64)
@@ -154,9 +168,9 @@ impl Bot {
                 }
 
                 let total: f64 = tmp.iter().map(|(_, _, d, delay)| delay + d).sum();
-                if total > time_to_next as f64 {
+                if total > time_to_next {
                     let duration_sum: f64 = tmp.iter().map(|(_, _, d, _)| d).sum();
-                    let multiplier = (time_to_next as f64 + duration_sum) / total;
+                    let multiplier = (time_to_next + duration_sum) / total;
                     for (_, _, _, delay) in &mut tmp {
                         *delay *= multiplier;
                     }
@@ -215,15 +229,64 @@ impl Bot {
             .collect()
     }
 
-    pub(super) async fn tick(&self, input: tick::In) -> tick::Out {
-        if !input.new_garbage.is_empty() {
-            // let mut game = self.game.lock().await;
-            // let cap = game.ruleset.garbage_absolute_cap;
-            // for g in &input.new_garbage {
-            //     game.garbage_queue.recieve(g.amount, cap);
-            // }
-        }
+    /// Picks the key sequence for the current piece.
+    ///
+    /// The search runs on the blocking pool because it is CPU bound. It gets
+    /// a time budget derived from the frames left before the next piece. When
+    /// the search finds no move, or the placement cannot be reached, the bot
+    /// hard drops the piece instead of stalling.
+    async fn choose_moves(
+        &self,
+        engine: &Engine,
+        target_frame: u64,
+    ) -> (Vec<BotMove>, Duration) {
+        let vision = self.config.read().await.vision;
+        let game = convert::to_game(engine, vision);
 
+        let frames_left = target_frame.saturating_sub(engine.frame) as f64;
+        let budget = Duration::from_secs_f64((frames_left / 60.0) * BUDGET_SAFETY);
+
+        let config = SearchConfig {
+            time_budget: Some(budget),
+            ..self.search_base
+        };
+        let model: Arc<Simple> = Arc::clone(&self.model);
+
+        let started = Instant::now();
+        let best = tokio::task::spawn_blocking(move || {
+            BeamSearch::new(model.as_ref(), config).find_best_move(&game)
+        })
+        .await;
+        let elapsed = started.elapsed();
+
+        let result = match best {
+            Ok(Some(result)) => result,
+            Ok(None) => {
+                tracing::warn!("search found no move, hard dropping");
+                return (vec![BotMove::Path(Input::HardDrop)], elapsed);
+            }
+            Err(err) => {
+                tracing::warn!(?err, "search task failed, hard dropping");
+                return (vec![BotMove::Path(Input::HardDrop)], elapsed);
+            }
+        };
+
+        tracing::debug!(
+            score = result.score,
+            width = result.width,
+            elapsed = ?result.elapsed,
+            "search complete",
+        );
+
+        let moves = convert::to_moves(&game, result.best_move);
+        if moves.is_empty() {
+            tracing::warn!("placement is not reachable, hard dropping");
+            return (vec![BotMove::Path(Input::HardDrop)], elapsed);
+        }
+        (moves, elapsed)
+    }
+
+    pub(super) async fn tick(&self, input: tick::In) -> tick::Out {
         let game_state = {
             self.state
                 .read()
@@ -288,11 +351,19 @@ impl Bot {
             }
         }
 
-        let raw_keys = vec![BotMove::Path(Input::HardDrop)];
+        let (raw_keys, search_time) = self.choose_moves(&input.engine, initial_target).await;
+        tracing::debug!(?raw_keys, elapsed = ?search_time, "attempting");
 
-        println!("attempting: {raw_keys:?}");
+        // The search ran after the engine snapshot was taken, so its wall time
+        // delays every key. Convert it to frames and shift the schedule.
+        let frame_offset = search_time.as_secs_f64() * 60.0;
         let keys = self
-            .process_keys(&raw_keys, &input.engine, opponent_engine.as_ref())
+            .process_keys(
+                &raw_keys,
+                &input.engine,
+                opponent_engine.as_ref(),
+                frame_offset,
+            )
             .await;
         // println!("got: {keys:?}");
 

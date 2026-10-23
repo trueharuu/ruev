@@ -25,6 +25,24 @@ pub async fn main() -> anyhow::Result<()> {
         .expect("SEARCH_BEAM_WIDTH must be set in .env")
         .parse::<usize>()
         .expect("SEARCH_BEAM_WIDTH must be a valid usize");
+    let search_depth = dotenvy::var("SEARCH_DEPTH")
+        .unwrap_or_else(|_| "7".to_string())
+        .parse::<usize>()
+        .expect("SEARCH_DEPTH must be a valid usize");
+    let search_futility = dotenvy::var("SEARCH_FUTILITY")
+        .unwrap_or_else(|_| "15.0".to_string())
+        .parse::<f32>()
+        .expect("SEARCH_FUTILITY must be a valid f32");
+    let search_attack_weight = dotenvy::var("SEARCH_ATTACK_WEIGHT")
+        .unwrap_or_else(|_| "0.5".to_string())
+        .parse::<f32>()
+        .expect("SEARCH_ATTACK_WEIGHT must be a valid f32");
+    let search_combo = dotenvy::var("SEARCH_COMBO")
+        .ok()
+        .map(|v| {
+            v.parse::<f32>()
+                .expect("SEARCH_COMBO must be a valid f32")
+        });
     let queue_lookahead = dotenvy::var("QUEUE_LOOKAHEAD")
         .expect("QUEUE_LOOKAHEAD must be set in .env")
         .parse::<usize>()
@@ -43,6 +61,10 @@ pub async fn main() -> anyhow::Result<()> {
         prefix,
         name,
         search_beam_width,
+        search_depth,
+        search_futility,
+        search_attack_weight,
+        search_combo,
         queue_buffer: queue_lookahead,
         hosts,
         dev_room_id,
